@@ -2,13 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
-	"lumistem/compiler-services/internal/arduino"
 	"lumistem/compiler-services/internal/config"
 	"lumistem/compiler-services/internal/events"
 	"lumistem/compiler-services/internal/handler"
@@ -22,6 +28,9 @@ func main() {
 	if err != nil {
 		logs.Fatal("Load config: %v", err)
 	}
+	if err := logs.EnableFile(cfg.LogFile); err != nil {
+		logs.Error("Open log file %s: %v", cfg.LogFile, err)
+	}
 
 	jm := job.NewManager(cfg.WorkspaceDir)
 	hub := events.NewHub()
@@ -33,28 +42,123 @@ func main() {
 		logs.Fatal("Create Arduino data directory: %v", err)
 	}
 
-	go func() {
-		bootstrapCtx, cancel := context.WithTimeout(context.Background(), cfg.CoreInstallTimeout)
-		defer cancel()
-		if err := bootstrapArduino(bootstrapCtx, cfg); err != nil {
-			logs.Error("Initialize Arduino tools: %v", err)
-			return
-		}
-	}()
-
 	addr := fmt.Sprintf(":%s", cfg.Port)
 	if cfg.Mode.IsLocal() {
-		addr = "127.0.0.1:" + config.LocalPort
+		addr = config.LocalAddr
 	}
-	logs.Info("Listening on %s (mode=%s)", addr, cfg.Mode)
 
 	var serverHandler http.Handler = newRouter(cfg, jm, hub)
 	if cfg.Mode.IsLocal() {
 		serverHandler = cors(serverHandler)
 	}
-	if err := http.ListenAndServe(addr, serverHandler); err != nil {
-		logs.Fatal("Server stopped: %v", err)
+
+	if !cfg.Mode.IsLocal() {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), cfg.CoreInstallTimeout)
+			defer cancel()
+			if _, err := bootstrapArduino(ctx, cfg, nil); err != nil {
+				logs.Error("Initialize Arduino tools: %v", err)
+			}
+		}()
+		logs.Info("Listening on %s (mode=%s)", addr, cfg.Mode)
+		if err := http.ListenAndServe(addr, serverHandler); err != nil {
+			logs.Fatal("Server stopped: %v", err)
+		}
+		return
 	}
+
+	runLocal(cfg, addr, serverHandler)
+}
+
+func runLocal(cfg *config.Config, addr string, serverHandler http.Handler) {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		if isRunningInstance() {
+			logs.Info("Another instance is already running; opening %s", config.WebAppURL)
+			if err := openBrowser(config.WebAppURL); err != nil {
+				logs.Error("Open browser: %v", err)
+			}
+			return
+		}
+		logs.Fatal("Listen %s: %v", addr, err)
+	}
+
+	server := &http.Server{Handler: serverHandler}
+	tray := newTrayController(config.WebAppURL)
+	tray.show()
+
+	bootstrapCtx, cancelBootstrap := context.WithCancel(context.Background())
+	defer cancelBootstrap()
+
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logs.Error("Server stopped: %v", err)
+			tray.notify("LumiSTEM Compiler", "Máy chủ cục bộ gặp lỗi và đã dừng.")
+			tray.remove()
+		}
+	}()
+
+	go func() {
+		tray.setStatus("Đang kiểm tra Arduino...")
+		ctx, cancel := context.WithTimeout(bootstrapCtx, cfg.CoreInstallTimeout)
+		defer cancel()
+		installed, err := bootstrapArduino(ctx, cfg, tray.setStatus)
+		if bootstrapCtx.Err() != nil {
+			return
+		}
+		switch {
+		case err != nil:
+			logs.Error("Initialize Arduino tools: %v", err)
+			tray.setStatus("Arduino lỗi — xem log")
+			tray.notify("LumiSTEM Compiler", "Không thể tự cài đặt Arduino. Xem tệp log để biết chi tiết.")
+		case len(installed) > 0:
+			logs.Info("Installed Arduino components: %s", strings.Join(installed, ", "))
+			tray.setStatus("Arduino sẵn sàng")
+			tray.notify("LumiSTEM Compiler", "Đã cài đặt: "+strings.Join(installed, ", "))
+		default:
+			tray.setStatus("Arduino sẵn sàng")
+		}
+	}()
+
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	go func() {
+		<-signals
+		tray.remove()
+	}()
+
+	logs.Info("Listening on %s (mode=%s)", addr, cfg.Mode)
+	if err := tray.run(); err != nil {
+		logs.Error("System tray stopped: %v", err)
+	}
+	cancelBootstrap()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		logs.Error("Server shutdown: %v", err)
+	}
+	logs.Info("Stopped")
+}
+
+func isRunningInstance() bool {
+	client := http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + config.LocalAddr + "/api/health")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var health struct {
+		Service string `json:"service"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&health); err != nil {
+		return false
+	}
+	return health.Service == "lumistem-compiler"
 }
 
 func newRouter(cfg *config.Config, jm *job.Manager, hub *events.Hub) *http.ServeMux {
@@ -89,54 +193,6 @@ func newRouter(cfg *config.Config, jm *job.Manager, hub *events.Hub) *http.Serve
 
 func ensureDir(path string) error {
 	return os.MkdirAll(path, 0o755)
-}
-
-func bootstrapArduino(ctx context.Context, cfg *config.Config) error {
-	if err := arduino.InstallCLI(ctx, cfg.ArduinoCLIPath); err != nil {
-		return fmt.Errorf("install arduino-cli: %w", err)
-	}
-	if _, err := os.Stat(cfg.ArduinoConfigFile); os.IsNotExist(err) {
-		if err := os.MkdirAll(cfg.ArduinoDataDir, 0o755); err != nil {
-			return fmt.Errorf("create arduino data dir: %w", err)
-		}
-		if err := os.MkdirAll(cfg.ArduinoDataDir+"/staging", 0o755); err != nil {
-			return fmt.Errorf("create arduino staging dir: %w", err)
-		}
-		if err := os.MkdirAll(cfg.ArduinoDataDir+"/user", 0o755); err != nil {
-			return fmt.Errorf("create arduino user dir: %w", err)
-		}
-		contents := []byte(fmt.Sprintf(`directories:
-  data: %s
-  downloads: %s
-  user: %s
-board_manager:
-  additional_urls:
-    - https://espressif.github.io/arduino-esp32/package_esp32_index.json
-`, cfg.ArduinoDataDir, cfg.ArduinoDataDir+"/staging", cfg.ArduinoDataDir+"/user"))
-		if err := os.WriteFile(cfg.ArduinoConfigFile, contents, 0o600); err != nil {
-			return fmt.Errorf("write arduino config: %w", err)
-		}
-	}
-
-	for _, args := range [][]string{{"core", "update-index"}, {"lib", "update-index"}} {
-		if _, err := arduino.Command(ctx, cfg.ArduinoCLIPath, cfg.ArduinoConfigFile, args...); err != nil {
-			logs.Error("Update indexes (%s): %v", strings.Join(args, " "), err)
-		}
-	}
-	for _, core := range []string{"arduino:avr", "esp32:esp32"} {
-		installed, err := arduino.IsCoreInstalled(ctx, cfg.ArduinoCLIPath, cfg.ArduinoConfigFile, core)
-		if err != nil {
-			logs.Error("Check core %s: %v", core, err)
-		}
-		if installed {
-			continue
-		}
-		if _, err := arduino.InstallCore(ctx, cfg.ArduinoCLIPath, cfg.ArduinoConfigFile, core, nil); err != nil {
-			logs.Error("Install core %s: %v", core, err)
-			continue
-		}
-	}
-	return nil
 }
 
 func cors(next http.Handler) http.Handler {
@@ -187,7 +243,7 @@ func allowedOrigin(origin string) bool {
 func allowedOriginsList() string {
 	allowed := os.Getenv("COMPILER_ALLOWED_ORIGINS")
 	if allowed == "" {
-		allowed = "https://app.blockly.lumistem.org, https://demo.blockly.lumistem.org"
+		allowed = "https://blockly.lumistem.org"
 	}
 	return allowed
 }

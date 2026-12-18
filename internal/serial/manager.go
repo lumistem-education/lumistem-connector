@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+
+	"lumistem/compiler-services/internal/executil"
 )
 
 const readBufferSize = 4096
@@ -52,6 +54,7 @@ func (m *Manager) Open(port string, baudRate int) (*Session, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, cliPath, args...)
+	executil.HideWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

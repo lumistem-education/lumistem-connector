@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"lumistem/compiler-services/internal/executil"
 )
 
 func run(ctx context.Context, cliPath, cfgFile, dir string, out io.Writer, args ...string) ([]byte, error) {
@@ -26,6 +28,7 @@ func run(ctx context.Context, cliPath, cfgFile, dir string, out io.Writer, args 
 	fullArgs = append(fullArgs, args...)
 
 	cmd := exec.CommandContext(ctx, cliPath, fullArgs...)
+	executil.HideWindow(cmd)
 	if dir != "" {
 		cmd.Dir = dir
 	}

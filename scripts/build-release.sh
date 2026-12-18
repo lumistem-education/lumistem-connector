@@ -25,17 +25,57 @@ package_dir="$(mktemp -d)"
 trap 'rm -rf "$package_dir"' EXIT
 
 binary_name="lumistem-compiler"
+ldflags="-s -w"
 if [[ "$target_os" == windows ]]; then
     binary_name+=".exe"
+    ldflags+=" -H=windowsgui"
 fi
 
 cd "$service_dir"
 CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" go build \
-    -trimpath -buildvcs=false -ldflags="-s -w" \
+    -trimpath -buildvcs=false -ldflags="$ldflags" \
     -o "$package_dir/$binary_name" ./cmd/server
 
 if [[ "$target_os" == windows ]]; then
     (cd "$package_dir" && zip -q "$output_dir/$package_name.zip" "$binary_name")
+elif [[ "$target_os" == darwin ]]; then
+    app_name="LumiSTEM Compiler.app"
+    app_dir="$package_dir/$app_name"
+    bundle_version="${version#v}"
+    bundle_build="${bundle_version%%[-+]*}"
+    mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
+    mv "$package_dir/$binary_name" "$app_dir/Contents/MacOS/$binary_name"
+    cat > "$app_dir/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>LumiSTEM Compiler</string>
+    <key>CFBundleExecutable</key>
+    <string>${binary_name}</string>
+    <key>CFBundleIdentifier</key>
+    <string>org.lumistem.compiler</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>LumiSTEM Compiler</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${bundle_version}</string>
+    <key>CFBundleVersion</key>
+    <string>${bundle_build}</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+    tar -czf "$output_dir/$package_name.tar.gz" -C "$package_dir" "$app_name"
 else
     tar -czf "$output_dir/$package_name.tar.gz" -C "$package_dir" "$binary_name"
 fi

@@ -34,12 +34,17 @@ func parseServerMode(raw string) (ServerMode, error) {
 	}
 }
 
-const LocalPort = "8765"
+const (
+	LocalPort = "8765"
+	LocalAddr = "127.0.0.1:" + LocalPort
+	WebAppURL = "https://blockly.lumistem.org"
+)
 
 type Config struct {
 	ArduinoMu          sync.RWMutex
 	Mode               ServerMode
 	Port               string
+	LogFile            string
 	WorkspaceDir       string
 	CompileTimeout     time.Duration
 	UploadTimeout      time.Duration
@@ -94,12 +99,16 @@ func Load() (*Config, error) {
 	arduinoCli := resolveRelativePath(getenv("ARDUINO_CLI_PATH", defaultCLI), baseDir)
 	arduinoCfg := resolveRelativePath(getenv("ARDUINO_CONFIG_FILE", filepath.Join(appDir, "arduino-cli.yaml")), baseDir)
 	arduinoData := resolveRelativePath(getenv("ARDUINO_DATA_DIR", filepath.Join(appDir, "data")), baseDir)
+	logFile := filepath.Join(appDir, "logs", "compiler.log")
 
 	if abs, err := filepath.Abs(arduinoCfg); err == nil {
 		arduinoCfg = abs
 	}
 	if abs, err := filepath.Abs(arduinoData); err == nil {
 		arduinoData = abs
+	}
+	if abs, err := filepath.Abs(logFile); err == nil {
+		logFile = abs
 	}
 
 	if len(jwtSecret) < 32 {
@@ -109,6 +118,7 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		Mode:               mode,
 		Port:               port,
+		LogFile:            logFile,
 		WorkspaceDir:       workspace,
 		CompileTimeout:     time.Duration(timeoutSec) * time.Second,
 		UploadTimeout:      time.Duration(uploadTimeoutSec) * time.Second,
