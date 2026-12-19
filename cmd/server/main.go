@@ -178,6 +178,7 @@ func newRouter(cfg *config.Config, jm *job.Manager, hub *events.Hub) *http.Serve
 
 		mux.HandleFunc("GET /api/ports", handler.NewListPortsHandler(cfg))
 		mux.HandleFunc("POST /api/libs/install", handler.NewInstallLibraryHandler(cfg))
+		mux.HandleFunc("POST /api/libs/install-zip", handler.NewInstallLibraryZipHandler(cfg))
 		mux.HandleFunc("DELETE /api/libs/{name}", handler.NewUninstallLibraryHandler(cfg))
 
 		mux.HandleFunc("POST /api/serial/open", handler.NewOpenSerialHandler(sm))

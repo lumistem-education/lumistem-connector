@@ -122,6 +122,8 @@ func ensureArduinoConfig(cfg *config.Config) error {
 board_manager:
   additional_urls:
     - https://espressif.github.io/arduino-esp32/package_esp32_index.json
+library:
+  enable_unsafe_install: true
 `, cfg.ArduinoDataDir, stagingDir, userDir)
 	if err := os.WriteFile(cfg.ArduinoConfigFile, contents, 0o600); err != nil {
 		return fmt.Errorf("ghi cấu hình Arduino: %w", err)

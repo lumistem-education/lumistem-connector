@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"lumistem/compiler-services/internal/arduino"
 	"lumistem/compiler-services/internal/config"
@@ -65,6 +68,60 @@ func NewInstallLibraryHandler(cfg *config.Config) http.HandlerFunc {
 		defer cancel()
 
 		if _, err := arduino.InstallLibrary(ctx, cfg.ArduinoCLIPath, cfg.ArduinoConfigFile, req.Name, req.Version, nil); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "install library: " + err.Error()})
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(model.SuccessResponse{Message: "library installed"})
+	}
+}
+
+func NewInstallLibraryZipHandler(cfg *config.Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req model.InstallLibraryZipRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || !arduino.ValidZipPath(strings.TrimSpace(req.Path)) {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "invalid zip path"})
+			return
+		}
+
+		zipPath, err := filepath.Abs(strings.TrimSpace(req.Path))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "invalid zip path"})
+			return
+		}
+		info, err := os.Stat(zipPath)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			if os.IsNotExist(err) {
+				_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "zip file not found"})
+			} else {
+				_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "cannot access zip file: " + err.Error()})
+			}
+			return
+		}
+		if !info.Mode().IsRegular() {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "zip path is not a file"})
+			return
+		}
+		file, err := os.Open(zipPath)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "cannot read zip file: " + err.Error()})
+			return
+		}
+		file.Close()
+
+		cfg.ArduinoMu.Lock()
+		defer cfg.ArduinoMu.Unlock()
+		ctx, cancel := context.WithTimeout(r.Context(), cfg.LibraryOpTimeout)
+		defer cancel()
+
+		if _, err := arduino.InstallLibraryZip(ctx, cfg.ArduinoCLIPath, cfg.ArduinoConfigFile, zipPath, nil); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "install library: " + err.Error()})
 			return

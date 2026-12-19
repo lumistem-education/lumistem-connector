@@ -38,6 +38,10 @@ type InstallLibraryRequest struct {
 	Version string `json:"version,omitempty"`
 }
 
+type InstallLibraryZipRequest struct {
+	Path string `json:"path"`
+}
+
 type Notice struct {
 	Kind    string `json:"kind"`
 	Message string `json:"message"`

@@ -116,6 +116,58 @@ func InstallLibrary(ctx context.Context, cliPath, cfgFile, name, version string,
 	return run(ctx, cliPath, cfgFile, "", out, "lib", "install", spec)
 }
 
+func InstallLibraryZip(ctx context.Context, cliPath, cfgFile, zipPath string, out io.Writer) ([]byte, error) {
+	tempCfg, err := tempUnsafeConfig(cfgFile)
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tempCfg)
+
+	if _, err := run(ctx, cliPath, tempCfg, "", nil, "config", "set", "library.enable_unsafe_install", "true"); err != nil {
+		return nil, fmt.Errorf("enable unsafe install: %w", err)
+	}
+
+	return run(ctx, cliPath, tempCfg, "", out, "lib", "install", "--zip-path", zipPath)
+}
+
+func tempUnsafeConfig(cfgFile string) (string, error) {
+	dir := ""
+	if cfgFile != "" {
+		dir = filepath.Dir(cfgFile)
+	}
+
+	temp, err := os.CreateTemp(dir, ".arduino-cli-*.yaml")
+	if err != nil {
+		return "", fmt.Errorf("create temporary arduino config: %w", err)
+	}
+	name := temp.Name()
+	cleanup := func() {
+		temp.Close()
+		os.Remove(name)
+	}
+
+	if cfgFile != "" {
+		data, err := os.ReadFile(cfgFile)
+		if err != nil && !os.IsNotExist(err) {
+			cleanup()
+			return "", fmt.Errorf("read arduino config: %w", err)
+		}
+		if len(data) > 0 {
+			if _, err := temp.Write(data); err != nil {
+				cleanup()
+				return "", fmt.Errorf("write temporary arduino config: %w", err)
+			}
+		}
+	}
+
+	if err := temp.Close(); err != nil {
+		os.Remove(name)
+		return "", fmt.Errorf("close temporary arduino config: %w", err)
+	}
+
+	return name, nil
+}
+
 func UninstallLibrary(ctx context.Context, cliPath, cfgFile, name string, out io.Writer) ([]byte, error) {
 	return run(ctx, cliPath, cfgFile, "", out, "lib", "uninstall", name)
 }

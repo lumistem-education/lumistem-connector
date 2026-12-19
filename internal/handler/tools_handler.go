@@ -59,7 +59,7 @@ func RegisterToolsRoutes(mux *http.ServeMux, cfg *config.Config) {
 				apiError(w, 500, err)
 				return
 			}
-			contents, _ := json.Marshal(map[string]any{"directories": map[string]string{"data": cfg.ArduinoDataDir, "downloads": filepath.Join(cfg.ArduinoDataDir, "staging"), "user": filepath.Join(cfg.ArduinoDataDir, "user")}, "board_manager": map[string]any{"additional_urls": []string{"https://espressif.github.io/arduino-esp32/package_esp32_index.json"}}})
+			contents, _ := json.Marshal(map[string]any{"directories": map[string]string{"data": cfg.ArduinoDataDir, "downloads": filepath.Join(cfg.ArduinoDataDir, "staging"), "user": filepath.Join(cfg.ArduinoDataDir, "user")}, "board_manager": map[string]any{"additional_urls": []string{"https://espressif.github.io/arduino-esp32/package_esp32_index.json"}}, "library": map[string]any{"enable_unsafe_install": true}})
 			if err := os.WriteFile(cfg.ArduinoConfigFile, contents, 0600); err != nil {
 				apiError(w, 500, err)
 				return
