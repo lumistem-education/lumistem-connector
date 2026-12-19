@@ -81,18 +81,23 @@ func NewInstallLibraryHandler(cfg *config.Config) http.HandlerFunc {
 func NewInstallLibraryZipHandler(cfg *config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req model.InstallLibraryZipRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || !arduino.ValidZipPath(strings.TrimSpace(req.Path)) {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "invalid zip path"})
 			return
 		}
-
-		zipPath, err := filepath.Abs(strings.TrimSpace(req.Path))
-		if err != nil {
+		zipPath := normalizeZipPath(req.Path)
+		if !arduino.ValidZipPath(zipPath) {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "invalid zip path"})
 			return
 		}
+		if !filepath.IsAbs(zipPath) {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(model.ErrorResponse{Error: "zip path must be absolute"})
+			return
+		}
+		zipPath = filepath.Clean(zipPath)
 		info, err := os.Stat(zipPath)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -130,6 +135,31 @@ func NewInstallLibraryZipHandler(cfg *config.Config) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(model.SuccessResponse{Message: "library installed"})
 	}
+}
+
+func normalizeZipPath(raw string) string {
+	path := strings.TrimSpace(raw)
+	if len(path) >= 2 {
+		first, last := path[0], path[len(path)-1]
+		if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+			path = strings.TrimSpace(path[1 : len(path)-1])
+		}
+	}
+	return expandHomePath(path)
+}
+
+func expandHomePath(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") && !strings.HasPrefix(path, `~\`) {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, path[2:])
 }
 
 func NewUninstallLibraryHandler(cfg *config.Config) http.HandlerFunc {
